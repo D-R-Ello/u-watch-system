@@ -1,3 +1,92 @@
+<?php
+// tellerside.php
+include 'config.php';
+
+// Check if user is logged in and is teller
+if (!isset($_SESSION['user_id']) || $_SESSION['role'] !== 'teller') {
+    header("Location: index.php");
+    exit();
+}
+
+$database = new Database();
+$db = $database->getConnection();
+
+// Handle ticket booking
+if ($_POST && isset($_POST['book_tickets'])) {
+    $customer_name = $_POST['customer_name'];
+    $customer_phone = $_POST['customer_phone'];
+    $customer_email = $_POST['customer_email'];
+    $movie_id = $_POST['movie_id'];
+    $showtime_id = $_POST['showtime_id'];
+    $seat_numbers = $_POST['seat_numbers'];
+    $num_tickets = $_POST['num_tickets'];
+    $total_amount = $_POST['total_amount'];
+    $payment_method = $_POST['payment_method'];
+    
+    // Generate reservation code
+    $reservation_code = 'TKT-' . date('Ymd') . '-' . str_pad(rand(1, 999), 3, '0', STR_PAD_LEFT);
+    
+    // Insert reservation
+    $query = "INSERT INTO reservations (reservation_code, showtime_id, user_id, customer_name, customer_phone, customer_email, seat_numbers, total_amount, payment_method) 
+              VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)";
+    $stmt = $db->prepare($query);
+    $stmt->execute([$reservation_code, $showtime_id, $_SESSION['user_id'], $customer_name, $customer_phone, $customer_email, $seat_numbers, $total_amount, $payment_method]);
+    
+    // Update available seats
+    $query = "UPDATE showtimes SET available_seats = available_seats - ? WHERE id = ?";
+    $stmt = $db->prepare($query);
+    $stmt->execute([$num_tickets, $showtime_id]);
+    
+    logActivity($_SESSION['user_id'], 'ticket_booking', "Booked $num_tickets tickets for $customer_name - $reservation_code");
+    
+    $_SESSION['booking_success'] = "Tickets booked successfully! Reservation Code: $reservation_code";
+    header("Location: tellerside.php");
+    exit();
+}
+
+// Get today's movies and showtimes
+$today = date('Y-m-d');
+$query = "SELECT m.*, s.id as showtime_id, s.start_time, s.end_time, s.price, s.available_seats, h.hall_name 
+          FROM movies m 
+          JOIN showtimes s ON m.id = s.movie_id 
+          JOIN cinema_halls h ON s.hall_id = h.id 
+          WHERE s.show_date = ? AND s.available_seats > 0 
+          ORDER BY m.title, s.start_time";
+$stmt = $db->prepare($query);
+$stmt->execute([$today]);
+$showtimes = $stmt->fetchAll(PDO::FETCH_ASSOC);
+
+// Group showtimes by movie
+$movies = [];
+foreach ($showtimes as $showtime) {
+    $movie_id = $showtime['id'];
+    if (!isset($movies[$movie_id])) {
+        $movies[$movie_id] = [
+            'id' => $showtime['id'],
+            'title' => $showtime['title'],
+            'description' => $showtime['description'],
+            'duration_minutes' => $showtime['duration_minutes'],
+            'genre' => $showtime['genre'],
+            'showtimes' => []
+        ];
+    }
+    $movies[$movie_id]['showtimes'][] = [
+        'id' => $showtime['showtime_id'],
+        'start_time' => $showtime['start_time'],
+        'end_time' => $showtime['end_time'],
+        'price' => $showtime['price'],
+        'available_seats' => $showtime['available_seats'],
+        'hall_name' => $showtime['hall_name']
+    ];
+}
+
+// Display success message if exists
+$success = '';
+if (isset($_SESSION['booking_success'])) {
+    $success = $_SESSION['booking_success'];
+    unset($_SESSION['booking_success']);
+}
+?>
 <!DOCTYPE html>
 <html lang="en">
 <head>
@@ -30,6 +119,17 @@
     .logout:hover { background: #666; }
 
     .container { display: grid; grid-template-columns: 260px 1fr 320px; min-height: calc(100vh - 65px); }
+
+    /* Success Message */
+    .success-message {
+      background: #4caf50;
+      color: white;
+      padding: 15px;
+      margin: 10px 20px;
+      border-radius: 5px;
+      text-align: center;
+      font-weight: bold;
+    }
 
     /* Left Panel */
     .movies { background: #e8e8e8; padding: 20px; overflow-y: auto; border-right: 1px solid #d0d0d0; }
@@ -151,12 +251,18 @@
     </div>
     <div class="user-info">
       <div style="text-align: right;">
-        <div style="font-weight: bold; color: #fff;">Marla Santos</div>
+        <div style="font-weight: bold; color: #fff;"><?php echo htmlspecialchars($_SESSION['full_name']); ?></div>
         <div>Teller • Counter #1</div>
       </div>
-      <button class="logout" onclick="logout()">Logout</button>
+      <a href="logout.php" class="logout">Logout</a>
     </div>
   </div>
+
+  <?php if ($success): ?>
+  <div class="success-message">
+    <?php echo htmlspecialchars($success); ?>
+  </div>
+  <?php endif; ?>
 
   <div class="container">
     <!-- Left Panel -->
@@ -164,65 +270,26 @@
       <h2>Select Movie & Showtime</h2>
       <div class="movies-subtitle">Choose from available shows</div>
       
-      <div class="movie" data-movie="avengers">
+      <?php foreach ($movies as $movie): ?>
+      <div class="movie" data-movie="<?php echo $movie['id']; ?>">
         <div class="movie-header">
-          <span class="movie-tag">Action</span>
-          <span class="movie-duration">181 min</span>
+          <span class="movie-tag"><?php echo htmlspecialchars($movie['genre']); ?></span>
+          <span class="movie-duration"><?php echo $movie['duration_minutes']; ?> min</span>
         </div>
-        <div class="movie-title">Avengers: Endgame</div>
-        <div class="movie-info">Action • 181 min</div>
+        <div class="movie-title"><?php echo htmlspecialchars($movie['title']); ?></div>
+        <div class="movie-info"><?php echo htmlspecialchars($movie['genre']); ?> • <?php echo $movie['duration_minutes']; ?> min</div>
         <div class="showtimes">
-          <div class="showtime" data-time="10:00 AM">10:00 AM</div>
-          <div class="showtime" data-time="1:30 PM">1:30 PM</div>
-          <div class="showtime" data-time="5:00 PM">5:00 PM</div>
-          <div class="showtime" data-time="8:30 PM">8:30 PM</div>
+          <?php foreach ($movie['showtimes'] as $showtime): ?>
+          <div class="showtime" data-time="<?php echo date('g:i A', strtotime($showtime['start_time'])); ?>" 
+               data-showtime-id="<?php echo $showtime['id']; ?>" 
+               data-price="<?php echo $showtime['price']; ?>"
+               data-hall="<?php echo htmlspecialchars($showtime['hall_name']); ?>">
+            <?php echo date('g:i A', strtotime($showtime['start_time'])); ?>
+          </div>
+          <?php endforeach; ?>
         </div>
       </div>
-
-      <div class="movie" data-movie="spiderman">
-        <div class="movie-header">
-          <span class="movie-tag">Action</span>
-          <span class="movie-duration">148 min</span>
-        </div>
-        <div class="movie-title">Spider-Man: No Way Home</div>
-        <div class="movie-info">Action • 148 min</div>
-        <div class="showtimes">
-          <div class="showtime" data-time="11:00 AM">11:00 AM</div>
-          <div class="showtime" data-time="2:30 PM">2:30 PM</div>
-          <div class="showtime" data-time="6:00 PM">6:00 PM</div>
-          <div class="showtime" data-time="9:30 PM">9:30 PM</div>
-        </div>
-      </div>
-
-      <div class="movie" data-movie="topgun">
-        <div class="movie-header">
-          <span class="movie-tag">Action</span>
-          <span class="movie-duration">130 min</span>
-        </div>
-        <div class="movie-title">Top Gun: Maverick</div>
-        <div class="movie-info">Action • 130 min</div>
-        <div class="showtimes">
-          <div class="showtime" data-time="12:00 PM">12:00 PM</div>
-          <div class="showtime" data-time="3:30 PM">3:30 PM</div>
-          <div class="showtime" data-time="7:00 PM">7:00 PM</div>
-          <div class="showtime" data-time="10:00 PM">10:00 PM</div>
-        </div>
-      </div>
-
-      <div class="movie" data-movie="batman">
-        <div class="movie-header">
-          <span class="movie-tag">Action</span>
-          <span class="movie-duration">176 min</span>
-        </div>
-        <div class="movie-title">The Batman</div>
-        <div class="movie-info">Action • 176 min</div>
-        <div class="showtimes">
-          <div class="showtime" data-time="1:00 PM">1:00 PM</div>
-          <div class="showtime" data-time="4:30 PM">4:30 PM</div>
-          <div class="showtime" data-time="8:00 PM">8:00 PM</div>
-          <div class="showtime" data-time="11:00 PM">11:00 PM</div>
-        </div>
-      </div>
+      <?php endforeach; ?>
     </div>
 
     <!-- Center Panel -->
@@ -230,7 +297,7 @@
       <div class="cinema-header">
         <div class="cinema-logo"></div>
         <div class="cinema-name">U-WATCH</div>
-        <div class="cinema-subtitle">Cinema 1</div>
+        <div class="cinema-subtitle" id="cinemaHall">Cinema Hall</div>
       </div>
       
       <h2>Seat Selection</h2>
@@ -252,39 +319,48 @@
       <h2>Booking Summary</h2>
       <div class="no-seats" id="noSeats">No seats selected</div>
 
-      <div class="form-group">
-        <label>Customer Name</label>
-        <input type="text" id="customerName" placeholder="Enter customer name">
-      </div>
-
-      <div class="form-group">
-        <label>Phone Number</label>
-        <input type="text" id="phoneNumber" placeholder="09XX XXX XXXX">
-      </div>
-
-      <div class="form-group">
-        <label>Email (Optional)</label>
-        <input type="email" id="email" placeholder="customer@email.com">
-      </div>
-
-      <div class="ticket-details">
-        <div><span>Tickets (0):</span><span id="ticketPrice">₱0.00</span></div>
-        <div><span>Service Fee:</span><span id="serviceFee">₱25.00</span></div>
-        <div class="total"><span>Total:</span><span id="totalPrice">₱25.00</span></div>
-      </div>
-
-      <div class="payment">
-        <div class="payment-title">Payment Method</div>
-        <div class="payment-options">
-          <div class="payment-option active" data-payment="cash">💵 Cash</div>
-          <div class="payment-option" data-payment="card">💳 Card</div>
+      <form id="bookingForm" method="POST" action="tellerside.php">
+        <input type="hidden" name="movie_id" id="movieId">
+        <input type="hidden" name="showtime_id" id="showtimeId">
+        <input type="hidden" name="seat_numbers" id="seatNumbers">
+        <input type="hidden" name="num_tickets" id="numTickets">
+        <input type="hidden" name="total_amount" id="totalAmount">
+        <input type="hidden" name="payment_method" id="paymentMethod" value="cash">
+        
+        <div class="form-group">
+          <label>Customer Name</label>
+          <input type="text" name="customer_name" id="customerName" placeholder="Enter customer name" required>
         </div>
-      </div>
 
-      <div class="buttons">
-        <button class="btn btn-clear" onclick="clearBooking()">Clear</button>
-        <button class="btn btn-confirm" onclick="bookTickets()">Book Tickets</button>
-      </div>
+        <div class="form-group">
+          <label>Phone Number</label>
+          <input type="text" name="customer_phone" id="phoneNumber" placeholder="09XX XXX XXXX" required>
+        </div>
+
+        <div class="form-group">
+          <label>Email (Optional)</label>
+          <input type="email" name="customer_email" id="email" placeholder="customer@email.com">
+        </div>
+
+        <div class="ticket-details">
+          <div><span>Tickets (0):</span><span id="ticketPrice">₱0.00</span></div>
+          <div><span>Service Fee:</span><span id="serviceFee">₱25.00</span></div>
+          <div class="total"><span>Total:</span><span id="totalPrice">₱25.00</span></div>
+        </div>
+
+        <div class="payment">
+          <div class="payment-title">Payment Method</div>
+          <div class="payment-options">
+            <div class="payment-option active" data-payment="cash">💵 Cash</div>
+            <div class="payment-option" data-payment="card">💳 Card</div>
+          </div>
+        </div>
+
+        <div class="buttons">
+          <button type="button" class="btn btn-clear" onclick="clearBooking()">Clear</button>
+          <button type="submit" name="book_tickets" class="btn btn-confirm">Book Tickets</button>
+        </div>
+      </form>
     </div>
   </div>
 
@@ -292,11 +368,12 @@
     const state = {
       selectedMovie: null,
       selectedTime: null,
+      selectedShowtimeId: null,
       selectedSeats: [],
-      paymentMethod: 'cash'
+      paymentMethod: 'cash',
+      seatPrice: 0
     };
 
-    const seatPrice = 200;
     const serviceFee = 25;
 
     // Generate seat map
@@ -362,11 +439,16 @@
 
     function updateSummary() {
       const count = state.selectedSeats.length;
-      const ticketTotal = count * seatPrice;
+      const ticketTotal = count * state.seatPrice;
       const total = ticketTotal + serviceFee;
       
       document.getElementById('ticketPrice').textContent = `₱${ticketTotal.toFixed(2)}`;
       document.getElementById('totalPrice').textContent = `₱${total.toFixed(2)}`;
+      
+      // Update hidden form fields
+      document.getElementById('seatNumbers').value = state.selectedSeats.join(', ');
+      document.getElementById('numTickets').value = count;
+      document.getElementById('totalAmount').value = total;
       
       const ticketText = document.querySelector('.ticket-details div:first-child span:first-child');
       ticketText.textContent = `Tickets (${count}):`;
@@ -387,10 +469,12 @@
         document.querySelectorAll('.movie').forEach(m => m.classList.remove('active'));
         this.classList.add('active');
         state.selectedMovie = this.dataset.movie;
+        document.getElementById('movieId').value = state.selectedMovie;
         
         // Clear showtime selection
         document.querySelectorAll('.showtime').forEach(s => s.classList.remove('active'));
         state.selectedTime = null;
+        state.selectedShowtimeId = null;
         
         document.querySelector('.instruction').textContent = 'Select a showtime';
       });
@@ -409,6 +493,12 @@
         document.querySelectorAll('.showtime').forEach(s => s.classList.remove('active'));
         this.classList.add('active');
         state.selectedTime = this.dataset.time;
+        state.selectedShowtimeId = this.dataset.showtimeId;
+        state.seatPrice = parseFloat(this.dataset.price);
+        
+        // Update cinema hall
+        document.getElementById('cinemaHall').textContent = this.dataset.hall;
+        document.getElementById('showtimeId').value = state.selectedShowtimeId;
         
         document.querySelector('.instruction').textContent = 'Click on available seats to select';
       });
@@ -420,6 +510,7 @@
         document.querySelectorAll('.payment-option').forEach(o => o.classList.remove('active'));
         this.classList.add('active');
         state.paymentMethod = this.dataset.payment;
+        document.getElementById('paymentMethod').value = state.paymentMethod;
       });
     });
 
@@ -438,35 +529,6 @@
       document.getElementById('email').value = '';
       
       updateSummary();
-    }
-
-    function bookTickets() {
-      if (!state.selectedMovie || !state.selectedTime) {
-        alert('Please select a movie and showtime');
-        return;
-      }
-      
-      if (state.selectedSeats.length === 0) {
-        alert('Please select at least one seat');
-        return;
-      }
-      
-      const name = document.getElementById('customerName').value;
-      if (!name) {
-        alert('Please enter customer name');
-        return;
-      }
-      
-      const movieTitle = document.querySelector('.movie.active .movie-title').textContent;
-      alert(`Booking confirmed!\n\nMovie: ${movieTitle}\nTime: ${state.selectedTime}\nSeats: ${state.selectedSeats.join(', ')}\nTotal: ₱${(state.selectedSeats.length * seatPrice + serviceFee).toFixed(2)}`);
-      
-      clearBooking();
-    }
-
-    function logout() {
-      if (confirm('Are you sure you want to logout?')) {
-        window.location.href = 'login.html';
-      }
     }
 
     // Initialize

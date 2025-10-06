@@ -1,3 +1,51 @@
+<?php
+// dashboard.php
+include 'config.php';
+
+// Check if user is logged in and is admin
+if (!isset($_SESSION['user_id']) || $_SESSION['role'] !== 'admin') {
+    header("Location: index.php");
+    exit();
+}
+
+$database = new Database();
+$db = $database->getConnection();
+
+// Get today's statistics
+$today = date('Y-m-d');
+
+// Total reservations today
+$query = "SELECT COUNT(*) as total FROM reservations WHERE DATE(created_at) = ? AND status = 'confirmed'";
+$stmt = $db->prepare($query);
+$stmt->execute([$today]);
+$total_reservations = $stmt->fetch(PDO::FETCH_ASSOC)['total'];
+
+// Active tellers
+$query = "SELECT COUNT(*) as total FROM users WHERE role = 'teller' AND is_active = 1";
+$stmt = $db->prepare($query);
+$stmt->execute();
+$total_tellers = $stmt->fetch(PDO::FETCH_ASSOC)['total'];
+
+// Movies playing today
+$query = "SELECT COUNT(DISTINCT movie_id) as total FROM showtimes WHERE show_date = ?";
+$stmt = $db->prepare($query);
+$stmt->execute([$today]);
+$total_movies = $stmt->fetch(PDO::FETCH_ASSOC)['total'];
+
+// Today's revenue
+$query = "SELECT COALESCE(SUM(total_amount), 0) as revenue FROM reservations WHERE DATE(created_at) = ? AND status = 'confirmed'";
+$stmt = $db->prepare($query);
+$stmt->execute([$today]);
+$today_revenue = $stmt->fetch(PDO::FETCH_ASSOC)['revenue'];
+
+// Recent activity
+$query = "SELECT al.*, u.username FROM activity_logs al 
+          LEFT JOIN users u ON al.user_id = u.id 
+          ORDER BY al.created_at DESC LIMIT 10";
+$stmt = $db->prepare($query);
+$stmt->execute();
+$recent_activities = $stmt->fetchAll(PDO::FETCH_ASSOC);
+?>
 <!DOCTYPE html>
 <html lang="en">
 <head>
@@ -90,12 +138,33 @@
       padding: 20px 30px;
       border-radius: 10px;
       margin-bottom: 20px;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
     }
 
     .header-title {
       color: #ff7b7b;
       font-size: 24px;
       font-weight: 600;
+    }
+
+    .user-info {
+      color: #d0d0d0;
+      font-size: 14px;
+    }
+
+    .logout-btn {
+      background: #d32f2f;
+      color: white;
+      border: none;
+      padding: 8px 16px;
+      border-radius: 5px;
+      cursor: pointer;
+      margin-left: 10px;
+      text-decoration: none;
+      display: inline-block;
+      font-size: 12px;
     }
 
     .stats-grid {
@@ -184,6 +253,12 @@
       .stats-grid {
         grid-template-columns: 1fr;
       }
+      
+      .header {
+        flex-direction: column;
+        gap: 10px;
+        text-align: center;
+      }
     }
   </style>
 </head>
@@ -195,37 +270,41 @@
         <div class="logo-text">CinemaAdmin</div>
       </div>
       <ul class="nav-menu">
-        <li><a href="dashboard.html" class="nav-item active">Dashboard</a></li>
-        <li><a href="tellermanagement.html" class="nav-item">Teller Management</a></li>
-        <li><a href="moviemanagement.html" class="nav-item">Movie Management</a></li>
-        <li><a href="activitylogs.html" class="nav-item">Activity Logs</a></li>
-        <li><a href="systemlogs.html" class="nav-item">System Logs</a></li>
-        <li><a href="salesreport.html" class="nav-item">Sales Reports</a></li>
-        <li><a href="performance.html" class="nav-item">Performance Reports</a></li>
-        <li><a href="settings.html" class="nav-item">Settings</a></li>
+        <li><a href="dashboard.php" class="nav-item active">Dashboard</a></li>
+        <li><a href="tellermanagement.php" class="nav-item">Teller Management</a></li>
+        <li><a href="moviemanagement.php" class="nav-item">Movie Management</a></li>
+        <li><a href="activitylogs.php" class="nav-item">Activity Logs</a></li>
+        <li><a href="systemlogs.php" class="nav-item">System Logs</a></li>
+        <li><a href="salesreport.php" class="nav-item">Sales Reports</a></li>
+        <li><a href="performance.php" class="nav-item">Performance Reports</a></li>
+        <li><a href="settings.php" class="nav-item">Settings</a></li>
       </ul>
     </aside>
 
     <main class="main-content">
       <div class="header">
         <h1 class="header-title">Dashboard Overview</h1>
+        <div class="user-info">
+          Welcome, <?php echo htmlspecialchars($_SESSION['full_name']); ?> (<?php echo $_SESSION['role']; ?>)
+          <a href="logout.php" class="logout-btn">Logout</a>
+        </div>
       </div>
 
       <div class="stats-grid">
         <div class="stat-card">
-          <div class="stat-value">156</div>
+          <div class="stat-value"><?php echo $total_reservations; ?></div>
           <div class="stat-label">Total Reservations Today</div>
         </div>
         <div class="stat-card">
-          <div class="stat-value">8</div>
+          <div class="stat-value"><?php echo $total_tellers; ?></div>
           <div class="stat-label">Active Tellers</div>
         </div>
         <div class="stat-card">
-          <div class="stat-value">12</div>
+          <div class="stat-value"><?php echo $total_movies; ?></div>
           <div class="stat-label">Movies Playing</div>
         </div>
         <div class="stat-card">
-          <div class="stat-value">₱45,680</div>
+          <div class="stat-value">₱<?php echo number_format($today_revenue, 2); ?></div>
           <div class="stat-label">Today's Revenue</div>
         </div>
       </div>
@@ -242,24 +321,20 @@
             </tr>
           </thead>
           <tbody>
-            <tr>
-              <td>14:35</td>
-              <td>Teller_001</td>
-              <td>Reservation</td>
-              <td>Spider-Man - 15:30 showing</td>
-            </tr>
-            <tr>
-              <td>14:28</td>
-              <td>Admin</td>
-              <td>Movie Added</td>
-              <td>New movie: "The Batman"</td>
-            </tr>
-            <tr>
-              <td>14:15</td>
-              <td>Teller_003</td>
-              <td>Cancellation</td>
-              <td>Ticket #TKT-2024-0156</td>
-            </tr>
+            <?php if (count($recent_activities) > 0): ?>
+              <?php foreach ($recent_activities as $activity): ?>
+              <tr>
+                <td><?php echo date('H:i', strtotime($activity['created_at'])); ?></td>
+                <td><?php echo htmlspecialchars($activity['username']); ?></td>
+                <td><?php echo htmlspecialchars($activity['action']); ?></td>
+                <td><?php echo htmlspecialchars($activity['details']); ?></td>
+              </tr>
+              <?php endforeach; ?>
+            <?php else: ?>
+              <tr>
+                <td colspan="4" style="text-align: center;">No recent activity</td>
+              </tr>
+            <?php endif; ?>
           </tbody>
         </table>
       </div>
